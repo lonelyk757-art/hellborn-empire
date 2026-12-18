@@ -1,0 +1,474 @@
+// THE HELLBORN EMPIRE — database schema (PostgreSQL)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ───────────────────────── Enums ─────────────────────────
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  BANNED
+  TERMINATED
+}
+
+enum FileKind {
+  DOCUMENT
+  PHOTO
+  VIDEO
+  AUDIO
+  ANIMATION
+  VOICE
+  VIDEO_NOTE
+  LINK
+}
+
+enum UnlockMethod {
+  REFERRALS
+  FREE
+  GIVEAWAY
+  ADMIN
+}
+
+enum ReferralStatus {
+  PENDING
+  VALID
+  REJECTED
+}
+
+enum RequestStatus {
+  OPEN
+  FULFILLED
+  CANCELLED
+  REMOVED
+}
+
+enum GiveawayStatus {
+  ACTIVE
+  ENDED
+  CANCELLED
+}
+
+enum GroupType {
+  GROUP
+  SUPERGROUP
+  CHANNEL
+}
+
+enum NotificationStatus {
+  PENDING
+  SENDING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+enum JobStatus {
+  PENDING
+  RUNNING
+  DONE
+  FAILED
+  CANCELLED
+}
+
+enum TemplateKind {
+  WELCOME
+  BROADCAST
+  ANNOUNCEMENT
+  CUSTOM
+  DRAFT
+}
+
+// ───────────────────────── Users ─────────────────────────
+model User {
+  id                 String     @id @default(cuid())
+  telegramId         String     @unique
+  telegramUsername   String?
+  firstName          String?
+  lastName           String?
+  languageCode       String?
+  isPremium          Boolean    @default(false)
+  status             UserStatus @default(ACTIVE)
+  statusReason       String?
+  statusChangedAt    DateTime?
+  statusChangedBy    String?
+  /// true once Telegram told us the user blocked the bot (403). Cleared when they message us again.
+  botBlocked         Boolean    @default(false)
+  referralCode       String     @unique
+  /// Denormalised count of VALID referrals; only changed inside the referral transaction.
+  validReferralCount Int        @default(0)
+  /// Referrals granted manually by an administrator (/addref).
+  bonusReferrals     Int        @default(0)
+  lastSeenAt         DateTime   @default(now())
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  profile           UserProfile?
+  admin             Admin?
+  referralsMade     Referral[]        @relation("Referrer")
+  referredBy        Referral?         @relation("Referred")
+  unlocks           FileUnlock[]
+  requests          FileRequest[]
+  replies           RequestReply[]
+  giveawayEntries   GiveawayEntry[]
+  giveawayWins      GiveawayWinner[]
+  notifications     Notification[]
+  activity          ActivityLog[]
+  filesUploaded     File[]            @relation("FileUploader")
+
+  @@index([status])
+  @@index([createdAt])
+  @@index([lastSeenAt])
+  @@index([validReferralCount])
+}
+
+model UserProfile {
+  id                  String   @id @default(cuid())
+  userId              String   @unique
+  displayName         String?
+  /// Optional unique public handle shown on leaderboards and the website.
+  handle              String?  @unique
+  bio                 String?
+  /// Telegram file_id of the avatar (served to the website through a server-side proxy).
+  avatarFileId        String?
+  wallpaperFileId     String?
+  wallpaperUrl        String?
+  accentColor         String?
+  notifyReferrals     Boolean  @default(true)
+  notifyFiles         Boolean  @default(true)
+  /// Opt-in to receive broadcasts of other users' file requests.
+  notifyRequests      Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Admin {
+  id          String   @id @default(cuid())
+  telegramId  String   @unique
+  userId      String?  @unique
+  /// Subset of: FILES USERS BROADCAST GIVEAWAYS GATES GROUPS EMOJIS SETTINGS REQUESTS STATS REFERRALS
+  permissions String[]
+  addedBy     String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+}
+
+// ───────────────────────── Files ─────────────────────────
+model File {
+  id                  String    @id @default(cuid())
+  title               String
+  description         String?
+  category            String    @default("General")
+  kind                FileKind  @default(DOCUMENT)
+  fileName            String?
+  mimeType            String?
+  fileSize            BigInt?
+  telegramFileId      String?
+  telegramUniqueId    String?
+  /// Thumbnail file_id (photo-sized) shown in listings.
+  thumbFileId         String?
+  /// Private backup copy inside STORAGE_CHANNEL_ID. When present, delivery uses copyMessage from it.
+  storageChatId       String?
+  storageMessageId    Int?
+  /// For kind = LINK only.
+  externalUrl         String?
+  requiredReferrals   Int       @default(0)
+  isAvailable         Boolean   @default(true)
+  isPublished         Boolean   @default(true)
+  unlockCount         Int       @default(0)
+  deliveryCount       Int       @default(0)
+  uploadedById        String?
+  deletedAt           DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  uploadedBy User?        @relation("FileUploader", fields: [uploadedById], references: [id], onDelete: SetNull)
+  unlocks    FileUnlock[]
+  giveaways  Giveaway[]
+
+  @@index([category])
+  @@index([isPublished, isAvailable, deletedAt])
+  @@index([createdAt])
+  @@index([title])
+}
+
+model FileUnlock {
+  id             String       @id @default(cuid())
+  userId         String
+  fileId         String
+  method         UnlockMethod
+  deliveries     Int          @default(0)
+  lastDeliveredAt DateTime?
+  createdAt      DateTime     @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  file File @relation(fields: [fileId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, fileId])
+  @@index([fileId])
+  @@index([createdAt])
+}
+
+// ───────────────────────── Referrals ─────────────────────────
+model Referral {
+  id            String         @id @default(cuid())
+  referrerId    String
+  /// A user can only ever be referred once.
+  referredId    String         @unique
+  status        ReferralStatus @default(PENDING)
+  rejectReason  String?
+  validatedAt   DateTime?
+  createdAt     DateTime       @default(now())
+
+  referrer User @relation("Referrer", fields: [referrerId], references: [id], onDelete: Cascade)
+  referred User @relation("Referred", fields: [referredId], references: [id], onDelete: Cascade)
+
+  @@index([referrerId, status])
+  @@index([createdAt])
+}
+
+// ───────────────────────── Requests ─────────────────────────
+model FileRequest {
+  id           String        @id @default(cuid())
+  /// Short human friendly number used in commands, e.g. /reply 42 (allocated from Sequence)
+  number       Int           @unique
+  userId       String
+  text         String
+  status       RequestStatus @default(OPEN)
+  fulfilledReplyId String?   @unique
+  closedAt     DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  replies RequestReply[]
+
+  @@index([status, createdAt])
+  @@index([userId])
+}
+
+model RequestReply {
+  id            String   @id @default(cuid())
+  requestId     String
+  userId        String
+  text          String?
+  mediaType     String?
+  mediaFileId   String?
+  createdAt     DateTime @default(now())
+
+  request FileRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  user    User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
+// ───────────────────────── Giveaways ─────────────────────────
+model Giveaway {
+  id               String         @id @default(cuid())
+  number           Int            @unique
+  title            String
+  fileId           String
+  winnerCount      Int
+  status           GiveawayStatus @default(ACTIVE)
+  startsAt         DateTime       @default(now())
+  endsAt           DateTime
+  endedAt          DateTime?
+  createdBy        String
+  /// Where the join-button post lives (so its countdown can be refreshed).
+  announceChatId   String?
+  announceMessageId Int?
+  entryCount       Int            @default(0)
+  createdAt        DateTime       @default(now())
+
+  file    File             @relation(fields: [fileId], references: [id], onDelete: Restrict)
+  entries GiveawayEntry[]
+  winners GiveawayWinner[]
+
+  @@index([status, endsAt])
+}
+
+model GiveawayEntry {
+  id         String   @id @default(cuid())
+  giveawayId String
+  userId     String
+  createdAt  DateTime @default(now())
+
+  giveaway Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([giveawayId, userId])
+  @@index([userId])
+}
+
+model GiveawayWinner {
+  id         String   @id @default(cuid())
+  giveawayId String
+  userId     String
+  notifiedAt DateTime?
+  createdAt  DateTime @default(now())
+
+  giveaway Giveaway @relation(fields: [giveawayId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([giveawayId, userId])
+}
+
+// ───────────────────────── Join gates & groups ─────────────────────────
+model JoinGate {
+  id        String   @id @default(cuid())
+  chatId    String
+  title     String?
+  inviteUrl String?
+  /// null = global gate. Otherwise only applies to interactions inside that registered group.
+  groupId   String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  group TelegramGroup? @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([chatId, groupId])
+  @@index([isActive])
+}
+
+model TelegramGroup {
+  id                   String    @id @default(cuid())
+  chatId               String    @unique
+  title                String?
+  username             String?
+  type                 GroupType @default(GROUP)
+  enabled              Boolean   @default(false)
+  announceFiles        Boolean   @default(true)
+  announceGiveaways    Boolean   @default(true)
+  welcomeEnabled       Boolean   @default(false)
+  /// Rich markup (see shared/richtext) with {user} {group} variables.
+  welcomeText          String?
+  /// Whether the bot can currently post (maintained from my_chat_member updates).
+  botCanPost           Boolean   @default(false)
+  memberCount          Int?
+  lastAnnouncementAt   DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  gates JoinGate[]
+
+  @@index([enabled, botCanPost])
+}
+
+// ───────────────────────── Settings, emoji, templates ─────────────────────────
+model BotSettings {
+  key       String   @id
+  value     Json
+  updatedBy String?
+  updatedAt DateTime @updatedAt
+}
+
+model Emoji {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  /// REAL custom_emoji_id taken from a message entity / sticker — never a pack URL.
+  customEmojiId String   @unique
+  /// Unicode emoji used as the visible fallback (from the sticker's `emoji` field).
+  fallback      String
+  setName       String?
+  isAnimated    Boolean  @default(false)
+  isVideo       Boolean  @default(false)
+  description   String?
+  validatedAt   DateTime?
+  createdBy     String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+}
+
+model MessageTemplate {
+  id          String       @id @default(cuid())
+  name        String       @unique
+  kind        TemplateKind @default(CUSTOM)
+  /// Rich markup: <b> <i> <u> <s> <code> <a href> <spoiler> {emoji:name} {btn:Label|url} …
+  body        String
+  mediaType   String?
+  mediaFileId String?
+  updatedBy   String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([kind])
+}
+
+// ───────────────────────── Logs, outbox, jobs ─────────────────────────
+model ActivityLog {
+  id               String   @id @default(cuid())
+  actorTelegramId  String?
+  userId           String?
+  action           String
+  entityType       String?
+  entityId         String?
+  metadata         Json?
+  /// Shown to the user in /history and on the website.
+  userVisible      Boolean  @default(false)
+  createdAt        DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+}
+
+/// Durable outbox. Every outgoing bot message that is not an immediate reply goes through here
+/// so that it survives restarts, honours rate limits and is retried safely.
+model Notification {
+  id            String             @id @default(cuid())
+  userId        String?
+  chatId        String
+  kind          String
+  text          String
+  entities      Json?
+  buttons       Json?
+  mediaType     String?
+  mediaFileId   String?
+  batchId       String?
+  status        NotificationStatus @default(PENDING)
+  attempts      Int                @default(0)
+  nextAttemptAt DateTime           @default(now())
+  lastError     String?
+  sentAt        DateTime?
+  readAt        DateTime?
+  createdAt     DateTime           @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextAttemptAt])
+  @@index([batchId])
+  @@index([userId, createdAt])
+}
+
+model ScheduledJob {
+  id        String    @id @default(cuid())
+  type      String
+  runAt     DateTime
+  payload   Json
+  status    JobStatus @default(PENDING)
+  attempts  Int       @default(0)
+  lockedAt  DateTime?
+  lastError String?
+  /// Optional natural key, e.g. "giveaway:<id>" — makes scheduling idempotent.
+  dedupeKey String?   @unique
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([status, runAt])
+}
+
+/// Atomic counters for human-friendly numbers (request #, giveaway #).
+model Sequence {
+  key   String @id
+  value Int    @default(0)
+}

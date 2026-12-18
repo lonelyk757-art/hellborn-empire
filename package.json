@@ -1,0 +1,30 @@
+{
+  "name": "hellborn-empire",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=20.9"
+  },
+  "scripts": {
+    "dev:bot": "npm --workspace @hellborn/bot run dev",
+    "dev:web": "npm --workspace @hellborn/web run dev",
+    "build:web": "npm --workspace @hellborn/web run build",
+    "start:bot": "npm --workspace @hellborn/bot run start",
+    "start:web": "npm --workspace @hellborn/web run start",
+    "db:generate": "npm --workspace @hellborn/database run generate",
+    "db:migrate": "npm --workspace @hellborn/database run migrate:dev",
+    "db:deploy": "npm --workspace @hellborn/database run migrate:deploy",
+    "db:push": "npm --workspace @hellborn/database run push",
+    "db:studio": "npm --workspace @hellborn/database run studio",
+    "typecheck": "npm --workspaces --if-present run typecheck",
+    "test": "npm --workspace @hellborn/shared run test",
+    "db:validate": "npm --workspace @hellborn/database exec prisma validate",
+    "build:bot": "npm --workspace @hellborn/bot run typecheck",
+    "build": "npm run typecheck && npm run build:web"
+  }
+}
